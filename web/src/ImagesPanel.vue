@@ -4,6 +4,7 @@ import { useRoute, useRouter } from '#imports'
 import { queryText, queryPage } from './routeState'
 import { api, bytes, imageThumbnail as thumbnail, type LibraryPicture as Picture } from './api'
 import ImageReviewDialog from './ImageReviewDialog.vue'
+import LocalVideosPanel from './LocalVideosPanel.vue'
 import VirtualPhotoWall from './VirtualPhotoWall.vue'
 import Icon from './Icon.vue'
 import { formatNames, photoDay } from './xiaomiMedia'
@@ -11,7 +12,7 @@ import { useBeforeUnload } from './useBeforeUnload'
 import type { PhotoGroup } from './photoWall'
 
 interface Recycled { id: string; original: string; size: number; created: number; reason: string; state: string; is_image: boolean }
-type View = 'all' | 'candidates' | 'compressed' | 'recycle'
+type View = 'all' | 'candidates' | 'compressed' | 'videos' | 'recycle'
 type GroupMode = 'filename' | 'similarity'
 type PictureGroup = PhotoGroup<Picture> & { mode?: GroupMode; primary_count: number; related_by?: GroupMode }
 type Grouping = { phase: 'waiting' | 'running' | 'ready' | 'error'; stage: '' | 'all' | 'remaining' | 'unlinked'; done: number; total: number; skipped: number; error: string; last_check: number | null }
@@ -55,7 +56,8 @@ const selectedCount = computed(() => imageModel.selected.size)
 useBeforeUnload(() => imageModel.organizing && selectedCount.value > 0 || restoreModel.selected.size > 0)
 const blocked = computed(() => imageModel.loading || imageModel.busy)
 const toolbarBlocked = computed(() => blocked.value || imageModel.loadingMore)
-const canLoadMore = computed(() => imageModel.view !== 'recycle' && imageModel.nextCursor !== null)
+const isPictureView = computed(() => imageModel.view !== 'recycle' && imageModel.view !== 'videos')
+const canLoadMore = computed(() => isPictureView.value && imageModel.nextCursor !== null)
 const listedScan = ref<number | null>(null)
 const listedComparison = ref<number | null>(null)
 const listedGrouping = ref<number | null>(null)
@@ -86,7 +88,7 @@ function cancelReads() {
 }
 
 function imageRoute(value = imageModel.view, page = 1, search = imageModel.appliedSearch, root = imageModel.recycleRoot, mode = groupMode.value, related = includeRelated.value) {
-  return router.push({ path: value === 'all' ? '/images' : `/images/${value}`, query: value === 'recycle'
+  return router.push({ path: value === 'all' ? '/images' : `/images/${value}`, query: value === 'videos' ? {} : value === 'recycle'
     ? { root: root !== 'downloads' ? root : undefined, page: page > 1 ? String(page) : undefined, search: search || undefined }
     : { search: search || undefined, group: value === 'all' && mode || undefined, related: value === 'all' && mode && related ? '1' : undefined } })
 }
@@ -99,7 +101,7 @@ function changeRelated(checked: boolean) {
 async function readRoute() {
   if (disposed || !route.path.startsWith('/images')) return
   const value = route.path.split('/')[2]
-  const view: View = value === 'candidates' || value === 'compressed' || value === 'recycle' ? value : 'all'
+  const view: View = value === 'candidates' || value === 'compressed' || value === 'videos' || value === 'recycle' ? value : 'all'
   const search = queryText(route.query.search)
   const root = queryText(route.query.root) || 'downloads'
   const page = queryPage(route.query.page)
@@ -115,12 +117,12 @@ async function readRoute() {
     Object.assign(imageModel, { view, page, search, appliedSearch: search, recycleRoot: root, items: [], trash: [], total: 0, nextCursor: null })
     groupMode.value = mode; includeRelated.value = related; groups.value = []; grouping.value = null; listedGrouping.value = null
     clearSelection(); reviewDialog.value?.close(); activeReview = null
-    if (view === 'recycle') imageModel.organizing = false
-    await load()
+    if (!isPictureView.value) imageModel.organizing = false
+    if (view !== 'videos') await load()
   }
   if (signal.aborted || disposed) return
   const photo = Number(queryText(route.query.photo))
-  if (view === 'recycle' || !Number.isSafeInteger(photo) || photo < 1) { reviewDialog.value?.close(); return }
+  if (!isPictureView.value || !Number.isSafeInteger(photo) || photo < 1) { reviewDialog.value?.close(); return }
   if (photo === activeReview) return
   try {
     const item = imageModel.items.find(item => item.id === photo) || await api<Picture>(`/images/${photo}`, undefined, 'GET', signal)
@@ -208,7 +210,7 @@ async function load({ append = false } = {}) {
   }
 }
 async function pollStatus() {
-  if (polling || toolbarBlocked.value || imageModel.view === 'recycle') return
+  if (polling || toolbarBlocked.value || !isPictureView.value) return
   polling = true
   const revision = loadRevision
   try {
@@ -585,16 +587,17 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="image-library" :class="{ 'has-floating-actions': imageModel.view !== 'recycle', 'range-selecting': rangeSelecting }">
+  <section class="image-library" :class="{ 'has-floating-actions': isPictureView, 'range-selecting': rangeSelecting }">
     <div class="image-library-toolbar">
-      <nav class="image-tabs" aria-label="图片视图">
+      <nav class="image-tabs" aria-label="本地媒体视图">
         <button :aria-current="imageModel.view === 'all' ? 'page' : undefined" :disabled="imageModel.busy" @click="view('all')">全部图片 <span>{{ imageModel.counts.total || 0 }}</span></button>
         <button :aria-current="imageModel.view === 'candidates' ? 'page' : undefined" :disabled="imageModel.busy" @click="view('candidates')">黑白候选 <span>{{ imageModel.counts.candidates || 0 }}</span></button>
         <button :aria-current="imageModel.view === 'compressed' ? 'page' : undefined" :disabled="imageModel.busy" @click="view('compressed')">重复图 <span>{{ imageModel.counts.compressed || 0 }}</span></button>
+        <button :aria-current="imageModel.view === 'videos' ? 'page' : undefined" :disabled="imageModel.busy" @click="view('videos')">视频</button>
         <button :aria-current="imageModel.view === 'recycle' ? 'page' : undefined" :disabled="imageModel.busy" @click="view('recycle')">回收站</button>
       </nav>
-      <div class="image-toolbar-actions">
-        <template v-if="imageModel.view !== 'recycle'">
+      <div v-if="imageModel.view !== 'videos'" class="image-toolbar-actions">
+        <template v-if="isPictureView">
           <button class="secondary" :disabled="toolbarBlocked || imageModel.scan.running" @click="scan"><Icon :name="imageModel.scan.running ? 'loader' : 'refresh'" :class="{ 'loading-icon': imageModel.scan.running }" :size="16" />{{ imageModel.scan.running ? '正在扫描' : '刷新图片' }}</button>
           <button class="floating-manage" :class="imageModel.organizing ? 'primary' : 'secondary'" :aria-pressed="imageModel.organizing" :disabled="blocked" @click="toggleOrganizing">{{ imageModel.organizing ? '完成' : '整理' }}</button>
         </template>
@@ -603,14 +606,14 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <p v-if="imageModel.error" class="notice error" role="alert">{{ imageModel.error }}</p>
-    <p v-if="imageModel.scan.error && imageModel.view !== 'recycle'" class="notice error" role="alert">扫描失败：{{ imageModel.scan.error }}</p>
-    <p v-if="imageModel.comparison?.error && imageModel.view !== 'recycle'" class="notice error" role="alert">已存图片检查：{{ imageModel.comparison.error }}</p>
-    <div v-if="imageModel.comparison?.running && imageModel.view !== 'recycle'" class="image-scan" role="status"><span><Icon name="compare" :size="16" />{{ imageModel.comparison.phase === 'indexing' ? `正在缓存绑定目录图片 · ${imageModel.comparison.baselines} 张` : `正在与已存图片比对 · ${imageModel.comparison.done} / ${imageModel.comparison.total} 张` }}</span><progress v-if="imageModel.comparison.phase === 'comparing'" :value="imageModel.comparison.done" :max="imageModel.comparison.total" aria-label="已存图片比对进度" /></div>
-    <p v-if="imageModel.counts.comparison_errors && imageModel.view !== 'recycle'" class="notice">{{ imageModel.counts.comparison_errors }} 张图片的已存检查未完成，可点“刷新图片”重试；原文件保留。</p>
-    <p v-if="imageModel.counts.errors && imageModel.view !== 'recycle'" class="notice">{{ imageModel.counts.errors }} 张图片读取失败，可在“全部图片”中查看；原文件保留。</p>
-    <div v-if="imageModel.scan.running && imageModel.view !== 'recycle'" class="image-scan" role="status"><span><Icon name="loader" class="loading-icon" :size="16" />{{ imageModel.scan.total ? `后台已检查 ${imageModel.scan.done} / ${imageModel.scan.total} 张 · 已就绪 ${imageModel.counts.ready || 0} 张，可继续浏览` : '正在后台读取根目录图片…' }}</span><progress v-if="imageModel.scan.total" :value="imageModel.scan.done" :max="imageModel.scan.total" aria-label="图片分析进度" /></div>
-    <p v-if="indexUpdated && imageModel.view !== 'recycle' && (!grouping || grouping.phase === 'ready' || grouping.phase === 'error')" class="notice" role="status">后台图片检查已完成。<button class="text-button" :disabled="toolbarBlocked || selectedCount > 0" @click="updateImages">更新图片列表</button><span v-if="selectedCount">请先处理或清空已选图片。</span></p>
-    <template v-if="imageModel.view !== 'recycle'">
+    <template v-if="isPictureView">
+      <p v-if="imageModel.scan.error" class="notice error" role="alert">扫描失败：{{ imageModel.scan.error }}</p>
+      <p v-if="imageModel.comparison?.error" class="notice error" role="alert">已存图片检查：{{ imageModel.comparison.error }}</p>
+      <div v-if="imageModel.comparison?.running" class="image-scan" role="status"><span><Icon name="compare" :size="16" />{{ imageModel.comparison.phase === 'indexing' ? `正在缓存绑定目录图片 · ${imageModel.comparison.baselines} 张` : `正在与已存图片比对 · ${imageModel.comparison.done} / ${imageModel.comparison.total} 张` }}</span><progress v-if="imageModel.comparison.phase === 'comparing'" :value="imageModel.comparison.done" :max="imageModel.comparison.total" aria-label="已存图片比对进度" /></div>
+      <p v-if="imageModel.counts.comparison_errors" class="notice">{{ imageModel.counts.comparison_errors }} 张图片的已存检查未完成，可点“刷新图片”重试；原文件保留。</p>
+      <p v-if="imageModel.counts.errors" class="notice">{{ imageModel.counts.errors }} 张图片读取失败，可在“全部图片”中查看；原文件保留。</p>
+      <div v-if="imageModel.scan.running" class="image-scan" role="status"><span><Icon name="loader" class="loading-icon" :size="16" />{{ imageModel.scan.total ? `后台已检查 ${imageModel.scan.done} / ${imageModel.scan.total} 张 · 已就绪 ${imageModel.counts.ready || 0} 张，可继续浏览` : '正在后台读取根目录图片…' }}</span><progress v-if="imageModel.scan.total" :value="imageModel.scan.done" :max="imageModel.scan.total" aria-label="图片分析进度" /></div>
+      <p v-if="indexUpdated && (!grouping || grouping.phase === 'ready' || grouping.phase === 'error')" class="notice" role="status">后台图片检查已完成。<button class="text-button" :disabled="toolbarBlocked || selectedCount > 0" @click="updateImages">更新图片列表</button><span v-if="selectedCount">请先处理或清空已选图片。</span></p>
       <div class="image-actions">
         <form class="search-box" @submit.prevent="filter"><Icon name="search" :size="17" /><input v-model="imageModel.search" :disabled="toolbarBlocked" maxlength="255" placeholder="搜索根目录图片" aria-label="搜索根目录图片" /><button class="text-button" :disabled="toolbarBlocked">搜索</button></form>
         <div v-if="imageModel.view === 'all'" class="image-group-controls">
@@ -666,6 +669,7 @@ onBeforeUnmount(() => {
       </div>
       <button v-if="imageModel.organizing && selectedCount" class="danger recycle-selection" :disabled="blocked" @click="confirm()"><Icon name="trash" :size="16" />回收 · {{ selectedCount }} 张</button>
     </template>
+    <LocalVideosPanel v-else-if="imageModel.view === 'videos'" @message="emit('message', $event)" />
     <template v-else>
       <p class="muted recycle-help">文件在项目回收站保留 15 天，期间可还原到原路径且不覆盖同名文件。到期后由容器自动永久删除，不进入 Windows 回收站，也无法再从这里恢复。</p>
       <p v-if="imageModel.cleanup.running" class="muted mt-2" role="status">正在检查到期文件…</p>

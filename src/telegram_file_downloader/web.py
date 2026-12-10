@@ -33,6 +33,7 @@ from .linked_recycle import LinkedRecycle
 from .recycle_cleanup import RecycleCleaner
 from .storage import RecycleBin, inside, restore_batch
 from .playback import queue as playback_queue, queue_batches, selected_media
+from .local_videos import list_videos, recycle_videos, selected_video
 from .xiaomi_batch import XiaomiBatch, local_media
 from .xiaomi_local import XiaomiLocalIndex
 from .xiaomi_cloud import CONNECTION_PATTERN, DAY_PATTERN, ID_PATTERN, UPLOAD_LIMIT, XiaomiCloud, XiaomiError, upload_media
@@ -173,6 +174,10 @@ class XiaomiLocalStatus(XiaomiAlbumSelection):
 class LocalMediaSelection(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     version: str = Field(min_length=1, max_length=128)
+
+
+class VideosSelection(BaseModel):
+    items: list[LocalMediaSelection] = Field(min_length=1, max_length=200)
 
 
 class XiaomiBatchSelection(XiaomiConnection):
@@ -819,6 +824,21 @@ def create_app():
         ensure_library_idle()
         async with runtime.operation_lock:
             return await library.recycle({item.id: item.version for item in body.items})
+
+    @app.get("/api/videos")
+    async def videos(page: int = Query(default=1, ge=1), search: str = Query(default="", max_length=255)):
+        return await asyncio.to_thread(list_videos, download_dir, page, search)
+
+    @app.get("/api/videos/preview")
+    async def video_preview(name: str = Query(min_length=1, max_length=255), version: str = Query(min_length=1, max_length=128)):
+        file, mime = selected_video(download_dir, name, version)
+        return FileResponse(file, media_type=mime)
+
+    @app.post("/api/videos/recycle")
+    async def recycle_local_videos(body: VideosSelection):
+        ensure_library_idle()
+        async with runtime.operation_lock:
+            return await asyncio.to_thread(recycle_videos, download_dir, {item.name: item.version for item in body.items})
 
     recycle_thumbnail_slots = asyncio.Semaphore(4)
 
